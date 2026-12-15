@@ -1,12 +1,17 @@
 import { config } from "./config.js";
 import { loadStandings, phaseAt, pickSource } from "./data.js";
-import { rankBoard } from "./rank.js";
+import { filterByHandle, rankBoard } from "./rank.js";
+import { formatUpdated } from "./time.js";
+import { sprintTotals } from "./totals.js";
 
 const $ = (id) => document.getElementById(id);
 const status = $("status");
 const countdown = $("countdown");
 const clock = $("clock");
+const totals = $("totals");
 const tabs = $("tabs");
+const searchWrap = $("searchWrap");
+const searchInput = $("search");
 const tableWrap = $("tableWrap");
 const rowsEl = $("rows");
 const message = $("message");
@@ -28,17 +33,8 @@ function phase() {
 }
 
 function escape(value) {
-  const map = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+  const map = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&" + "#39;" };
   return String(value).replace(/[&<>"']/g, (c) => map[c]);
-}
-
-function formatTime(iso) {
-  return new Date(iso).toLocaleString("en-IN", {
-    day: "numeric",
-    month: "short",
-    hour: "numeric",
-    minute: "2-digit",
-  });
 }
 
 function drawClock() {
@@ -78,10 +74,20 @@ function row(c) {
   </tr>`;
 }
 
+function renderStatus(p) {
+  let text = p === "over" ? "Final standings." : "Live.";
+  const updated = snapshot?.generatedAt ? formatUpdated(snapshot.generatedAt) : "";
+  if (updated) text += ` ${updated}.`;
+  if (error) text += " Showing the last copy we loaded.";
+  status.textContent = text;
+}
+
 function render() {
   const p = phase();
   countdown.hidden = p !== "before";
+  totals.hidden = p === "before" || !snapshot;
   tabs.hidden = p === "before";
+  searchWrap.hidden = p === "before";
 
   if (p === "before") {
     status.textContent = "Goes live when the sprint starts on 15 December.";
@@ -90,21 +96,33 @@ function render() {
     return;
   }
   if (!snapshot) {
+    searchWrap.hidden = true;
     status.textContent = error || "Loading the latest standings…";
     showMessage(error ? "Couldn't load the standings." : "Loading…");
     return;
   }
 
-  let text = p === "over" ? "Final standings." : "Live.";
-  if (snapshot.generatedAt) text += ` Updated ${formatTime(snapshot.generatedAt)}.`;
-  if (error) text += " Showing the last copy we loaded.";
-  status.textContent = text;
+  renderStatus(p);
 
-  const rows = rankBoard(snapshot.contributors, board);
-  if (!rows.length) {
+  const stats = sprintTotals(snapshot);
+  totals.querySelectorAll("[data-total]").forEach((el) => {
+    el.textContent = stats[el.dataset.total].toLocaleString("en-IN");
+  });
+
+  const ranked = rankBoard(snapshot.contributors, board);
+  if (!ranked.length) {
+    searchWrap.hidden = true;
     showMessage("No one on this board yet.");
     return;
   }
+
+  const query = searchInput.value.trim();
+  const rows = filterByHandle(ranked, query);
+  if (!rows.length) {
+    showMessage(`No contributors matching "${query}".`);
+    return;
+  }
+
   message.hidden = true;
   tableWrap.hidden = false;
   rowsEl.innerHTML = rows.map(row).join("");
@@ -157,6 +175,33 @@ tabs.querySelectorAll("button").forEach((button) => {
   });
 });
 
+const isMobile = window.matchMedia("(max-width: 600px)");
+const syncSearchPlaceholder = () => {
+  searchInput.placeholder = isMobile.matches ? "Search by handle" : "Search by handle (press /)";
+};
+syncSearchPlaceholder();
+isMobile.addEventListener("change", syncSearchPlaceholder);
+
+searchInput.addEventListener("input", () => render());
+
+document.addEventListener("keydown", (e) => {
+  const active = document.activeElement;
+  const isTyping =
+    active &&
+    (active.tagName === "INPUT" ||
+      active.tagName === "TEXTAREA" ||
+      active.tagName === "SELECT" ||
+      active.isContentEditable);
+
+  if (e.key === "/" && !isTyping && !searchWrap.hidden) {
+    e.preventDefault();
+    searchInput.focus();
+  } else if (e.key === "Escape" && (active === searchInput || searchInput.value)) {
+    searchInput.value = "";
+    render();
+  }
+});
+
 let lastPhase = phase();
 
 setInterval(() => {
@@ -167,6 +212,11 @@ setInterval(() => {
     refresh();
   }
 }, 1000);
+
+setInterval(() => {
+  if (document.hidden) return;
+  if (snapshot && phase() !== "before") renderStatus(phase());
+}, 60_000);
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
@@ -180,6 +230,8 @@ document.addEventListener("visibilitychange", () => {
 
   if (currentPhase === "before") {
     drawClock();
+  } else if (snapshot) {
+    renderStatus(currentPhase);
   }
 
   startRefreshTimer();
